@@ -15,3 +15,21 @@ A choice to associate a capability or loadout with a project, either directly or
 
 **Setup difference**:
 A mismatch between a saved **Assignment** and the setup the client currently reports.
+
+**Library copy**:
+An editable local copy of a skill in Spellbook, with a record of where it came from.
+
+**Global skill**:
+A skill intended to be available in every project, including projects without a direct **Assignment** for it.
+
+**Unassign**:
+Remove the skill from the desired project setup.
+
+**Undo deployment**:
+Reverse the previous installation operation.
+
+**Disable globally**:
+Stop making the globally installed skill available.
+
+**Uninstall**:
+Remove the skill from the library.
