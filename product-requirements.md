@@ -21,7 +21,7 @@ Prefer deterministic behavior, existing standards and installers, and native Cod
 
 ## Agreed deployment behavior
 
-**Review and apply.** Saving an assignment records the intended setup. Applying it changes supported persistent Codex settings or skill deployments only after the user reviews and approves the proposed changes.
+**Review and apply.** For a direct skill deployment, choosing a project and confirming once creates the assignment and deploys the copy together. Loadout planning may still preview the intended setup before applying a batch of changes.
 
 The preview shows the affected scope, the proposed changes, and any known restart or new-conversation requirement. After applying, report which changes could be verified and which items still need native setup. Applying a loadout does not run it or inject instructions into an open conversation. See the [decision record](docs/adr/0001-review-and-apply.md).
 
@@ -29,7 +29,7 @@ The preview shows the affected scope, the proposed changes, and any known restar
 
 **Copy on import.** Importing a skill creates an editable local copy and records its source. Editing that copy leaves the original source and existing Codex deployments alone. Deployment is a separate Review and apply action. Linked folders are deferred beyond V1. See the [decision record](docs/adr/0003-copy-skills-on-import.md).
 
-**Library only by default.** Downloads and imports go into Spellbook's library outside Codex discovery locations. Codex does not discover, load, or use a skill simply because it is in the library. Adding it to a loadout or saving an assignment also leaves Codex unchanged. After Review and apply, a project deployment makes the skill available only in that project. Global availability requires an explicit global deployment.
+**Library only by default.** Downloads and imports go into Spellbook's library outside Codex discovery locations. Adding a skill to a loadout leaves Codex unchanged. Confirming a project deployment makes the skill available in that project. Global availability requires an explicit global deployment.
 
 **Review before replace.** When re-import detects a newer revision of the same source skill, show the differences and keep the current library copy unless the user explicitly replaces it. Replacement updates the library copy only. Any Codex deployment update requires Review and apply. See the [decision record](docs/adr/0004-review-before-replace.md).
 
@@ -43,9 +43,9 @@ The preview shows the affected scope, the proposed changes, and any known restar
 
 **Batch review.** Show ready changes selected by default in one review across the affected projects. Users can deselect projects. One Apply action covers the selected changes. Spellbook adds no separate confirmation per skill or project. Any approval required by Codex remains in effect.
 
-**Undo follows the action.** Adding a skill to four loadouts in one action can be undone as one action. Making four skills global in four separate actions gives each change its own undo. Saved edits and applying changes to Codex are distinct actions. If undoing a Codex change would overwrite a later external change, show the conflict for the user to resolve.
+**Remove a deployment, disable globally, and uninstall.** A direct skill has one project control to add it and one to remove it. Remove withdraws Spellbook's project copy and retains the library entry. The global switch withdraws the global copy from every project. Uninstall removes the library entry and its loadout memberships after its deployments have been removed. Spellbook may remove or replace only a deployment it can prove it owns, using its stored deployment record and a matching ownership marker. An unknown or changed copy stops the operation and surfaces the conflict.
 
-**Undo, unassign, disable globally, and uninstall.** Undo deployment reverses a specific installation operation and preserves the saved assignment and library copy. Unassign removes the skill from the desired project setup. Any resulting removal from Codex requires Review and apply. Disable globally stops making a globally installed skill available. Uninstall removes the skill from the Spellbook library. Spellbook may remove or replace only a deployment it can prove it owns, using its stored deployment record and a matching ownership marker. A missing marker, unfamiliar destination, or changed package stops the operation and surfaces the conflict.
+**Open chats.** Removing a deployed copy withdraws it from fresh project discovery. In the hands-on test, a chat that had already used the skill still followed its format after removal. An open chat's prior context is outside deployment control.
 
 ## Capability handoff
 

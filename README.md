@@ -1,15 +1,15 @@
 # Spellbook Skill Manager
 
-Spellbook is a local-first desktop app for managing AI agent capabilities. The first Windows development preview focuses on deploying a standalone skill to one Codex project.
+Spellbook is a local-first desktop app for managing AI agent capabilities. The Windows preview supports a standalone skill library and project or global deployment.
 
 ## First workflow
 
 1. Import a local skill folder containing `SKILL.md`. Spellbook keeps its own library copy, including supporting files, outside Codex discovery.
-2. Add a project folder and assign the skill. Assignment saves the desired setup.
-3. Review the destination and files, then apply. Spellbook copies the package to the project's `.agents/skills` folder and asks Codex to verify the exact deployed copy.
-4. Undo deployment to reverse that copy operation. The saved assignment and library copy are preserved. Unassign removes the desired assignment. Disable globally stops making a global skill available. Uninstall removes the library copy. The latter two actions are outside this preview.
+2. Open the skill card to view its files, edit the library copy, organize it with tags or a rating, or add it to a loadout.
+3. Choose a project, click **Deploy to project**, and confirm the destination. Spellbook copies the package to that project's `.agents/skills` folder and asks Codex to verify the exact copy. The global switch uses the Codex home skill directory and applies to every project.
+4. Click **Remove** on the skill or project page to withdraw a project deployment. Switch global off to withdraw the global copy. The library entry stays available for redeployment. **Uninstall skill** removes the library entry after its deployments have been removed.
 
-Spellbook checks its deployment record, ownership marker, and package contents before undoing. Existing external files and externally edited copies are left in place.
+Spellbook checks its deployment record, ownership marker, and package contents before removing a deployed copy. Existing external files and externally edited copies stay in place.
 
 ## Run and verify
 
@@ -27,9 +27,13 @@ npm run test:packaged
 
 The build uses Electron, React, TypeScript, Vite, and SQLite. The unpacked Windows package is written to `release/Spellbook-win32-x64`. Keep the executable with its companion files.
 
-**Acceptance.** Eight service test results and the packaged Windows UI test passed. Codex listed the skill in Project A, left it out of Project B, and stopped listing it after undo. The packaged test confirmed that state survives closing and reopening Spellbook, that an existing folder blocks deployment, and that an external edit blocks undo. It supplies temporary paths to the folder picker and uses a separate Codex home.
+To try it from Windows File Explorer, double-click `release/Open Spellbook.cmd`. In Spellbook, click **Set up demo** to select a sample skill and a test project. Click **Deploy to project**, confirm once, then try **Remove**. The demo lives in Spellbook’s local data folder.
 
-Plugin inspection and verified enable/disable controls are V1 objectives after this slice.
+**Acceptance.** The tests cover project isolation, global discovery in two projects, restart persistence, and preservation of external files. The packaged test supplies temporary paths to the folder picker and uses a separate Codex home.
+
+The current unsigned package builds, but Windows Smart App Control blocked its executable on the test machine. The same workflow passed in Chrome using the built UI, the real deployment service, and a disposable Codex home. To run that test separately, set `SPELLBOOK_TEST_CHROME` to the local Chrome executable and run `npm run test:packaged` after building.
+
+Loadouts in this preview store skill membership. Plugin inspection and verified enable/disable controls, marketplace imports, project loadout application, and opt-in Codex usage remain separate V1 work.
 
 ## Project docs
 

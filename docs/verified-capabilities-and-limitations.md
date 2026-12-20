@@ -32,6 +32,12 @@ Phase 2 tested the Windows-bundled Codex CLI **0.179.0-alpha.5.1** with disposab
 - **MCP.** Capture a scratch config backup and compare settings after `codex mcp add`, `codex mcp list --json`, and `codex mcp remove`. For runtime, use a dummy HTTP server and check `mcpServerStatus/list` and `mcpServer/tool/call` against a disposable thread.
 - **Import and editing.** Supply a fixture checkout to the bundled installer's copy path, set a scratch `--dest`, and repeat the import to verify duplicate rejection. Test an invalid metadata edit in `skills/list`. Capture requests for a fresh explicit fixture turn before and after an instruction edit using a local endpoint that stops before inference.
 
+## Hands-on desktop follow-up
+
+A fresh baseline chat omitted the decision-brief format. Fresh chats while the skill was deployed used the expected heading and sections. After removal, a fresh chat omitted the format while a chat that had already used the skill kept applying it. This supports a distinction between fresh discovery and conversation context. A trial that invited the agent to use any skill while the copy may still have been deployed cannot establish discovery after removal.
+
+The library preview now combines a direct assignment with deployment and uses Remove to withdraw the project copy. Native tests for the preview confirmed project isolation and global discovery in two fresh inventories. They used a disposable Codex home.
+
 ## References
 
 - [Phase 2 experiment plan](technical-feasibility-plan.md)

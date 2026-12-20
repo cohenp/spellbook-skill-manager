@@ -90,7 +90,18 @@ export function readPackage(root: string, owned = false): SkillPackage {
   };
   walk("", 0);
   const skillFile = files.find(file => file.name === "SKILL.md");
-  const frontmatter = skillFile?.bytes.toString("utf8").match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u);
+  const metadata = parseSkillMetadata(skillFile?.bytes.toString("utf8") ?? "");
+  const hash = createHash("sha256");
+  for (const directory of directories) hash.update(JSON.stringify(["directory", directory]));
+  for (const file of files) {
+    hash.update(JSON.stringify(["file", file.name, file.bytes.length]));
+    hash.update(file.bytes);
+  }
+  return { ...metadata, digest: hash.digest("hex"), files, directories };
+}
+
+export function parseSkillMetadata(text: string) {
+  const frontmatter = text.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u);
   if (!frontmatter) throw new Error("Add a SKILL.md file with YAML front matter.");
   const document = parseDocument(frontmatter[1]);
   if (document.errors.length) throw new Error("The SKILL.md front matter is not valid YAML.");
@@ -104,13 +115,7 @@ export function readPackage(root: string, owned = false): SkillPackage {
     throw new Error("Use a lower-case skill name up to 64 characters and a description up to 1,024 characters.");
   }
   validateFilename(metadata.name);
-  const hash = createHash("sha256");
-  for (const directory of directories) hash.update(JSON.stringify(["directory", directory]));
-  for (const file of files) {
-    hash.update(JSON.stringify(["file", file.name, file.bytes.length]));
-    hash.update(file.bytes);
-  }
-  return { name: metadata.name, description: metadata.description.trim(), digest: hash.digest("hex"), files, directories };
+  return { name: metadata.name, description: metadata.description.trim() };
 }
 
 export function writePackage(root: string, pack: SkillPackage) {

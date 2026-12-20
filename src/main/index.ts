@@ -1,13 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { observeSkill } from "./codex.js";
-import { Spellbook } from "./spellbook.js";
+import type { SkillMetadata } from "../shared/contracts.js";
+import type { Spellbook } from "./spellbook.js";
 
 const page = fileURLToPath(new URL("../renderer/index.html", import.meta.url));
 const localPage = pathToFileURL(page).href;
 let window: BrowserWindow | undefined;
-let store: Spellbook;
+let store: Spellbook | undefined;
+let loadingStore: Promise<Spellbook> | undefined;
 let work: Promise<unknown> = Promise.resolve();
 
 function id(value: unknown) {
@@ -17,13 +20,26 @@ function id(value: unknown) {
   return value;
 }
 
-function action(name: string, handler: (...args: unknown[]) => unknown) {
+function text(value: unknown, max: number) {
+  if (typeof value !== "string" || value.length > max) throw new Error("The submitted text is too long or invalid.");
+  return value;
+}
+
+function getStore() {
+  loadingStore ??= import("./spellbook.js").then(({ Spellbook }) => {
+    store = new Spellbook(app.getPath("userData"), observeSkill);
+    return store;
+  });
+  return loadingStore;
+}
+
+function action(name: string, handler: (service: Spellbook, ...args: unknown[]) => unknown) {
   ipcMain.handle("spellbook:" + name, (event, ...args) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== localPage ||
         event.senderFrame !== event.sender.mainFrame) {
       throw new Error("This action is only available inside Spellbook.");
     }
-    const next = work.then(() => handler(...args));
+    const next = work.then(async () => handler(await getStore(), ...args));
     work = next.catch(() => {});
     return next;
   });
@@ -39,7 +55,6 @@ async function open() {
   app.setName("Spellbook");
   // The override is useful for isolated installations and acceptance fixtures.
   if (process.env.SPELLBOOK_DATA_DIR) app.setPath("userData", resolve(process.env.SPELLBOOK_DATA_DIR));
-  store = new Spellbook(app.getPath("userData"), observeSkill);
   window = new BrowserWindow({
     width: 1150, height: 780, minWidth: 640, minHeight: 520,
     title: "Spellbook Skill Manager",
@@ -50,14 +65,21 @@ async function open() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
-  action("view", () => store.view());
-  action("import", async () => { const folder = await chooseFolder("Choose a local skill folder"); return folder ? store.importSkill(folder) : null; });
-  action("add-project", async () => { const folder = await chooseFolder("Choose a project folder"); return folder ? store.addProject(folder) : null; });
-  action("assign", (skill, project) => store.assign(id(skill), id(project)));
-  action("unassign", (skill, project) => store.unassign(id(skill), id(project)));
-  action("preview", (skill, project) => store.preview(id(skill), id(project)));
-  action("apply", token => store.apply(id(token)));
-  action("undo", deployment => store.undo(id(deployment)));
+  action("view", service => service.view());
+  action("prepare-demo", service => service.prepareDemo(readFileSync(new URL("../../demo/spellbook-demo-check/SKILL.md", import.meta.url))));
+  action("import", async service => { const folder = await chooseFolder("Choose a local skill folder"); return folder ? service.importSkill(folder) : null; });
+  action("add-project", async service => { const folder = await chooseFolder("Choose a project folder"); return folder ? service.addProject(folder) : null; });
+  action("documents", (service, skill) => service.documents(id(skill)));
+  action("save-metadata", (service, skill, metadata) => service.saveMetadata(id(skill), metadata as SkillMetadata));
+  action("save-skill", (service, skill, markdown) => service.saveSkill(id(skill), text(markdown, 1024 * 1024)));
+  action("uninstall", (service, skill) => service.uninstall(id(skill)));
+  action("add-to-loadout", (service, skill, loadout, name) =>
+    service.addToLoadout(id(skill), loadout === null ? null : id(loadout), text(name, 80)));
+  action("remove-from-loadout", (service, skill, loadout) => service.removeFromLoadout(id(skill), id(loadout)));
+  action("preview", (service, skill, project) => service.preview(id(skill), id(project)));
+  action("apply", (service, token) => service.apply(id(token)));
+  action("remove", (service, deployment) => service.remove(id(deployment)));
+  action("inspect", (service, deployment) => service.inspect(id(deployment)));
   await window.loadFile(page);
 }
 

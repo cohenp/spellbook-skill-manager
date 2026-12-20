@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import {
   lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Assignment, Deployment, Observation, Project, Review, Skill, View } from "../shared/contracts.js";
-import { entryAt, fileNames, ownershipFile, plainDirectory, readPackage, samePath, writePackage } from "./packages.js";
+import { globalScope } from "../shared/contracts.js";
+import type { Deployment, Loadout, Observation, Project, Review, Skill, SkillMetadata, View } from "../shared/contracts.js";
+import { entryAt, fileNames, ownershipFile, parseSkillMetadata, plainDirectory, readPackage, samePath, writePackage } from "./packages.js";
 
 export type Observe = (projectRoot: string, skillPath: string) => Promise<Observation>;
-type SkillRow = Omit<Skill, "files"> & { files: string };
+type SkillRow = Omit<Skill, keyof SkillMetadata | "files"> & { files: string; metadata: string | null };
 type DeploymentRow = Omit<Deployment, "observation" | "conflict"> & { observation: string; digest: string };
 type ApprovedReview = Review & { digest: string };
 
@@ -19,20 +21,32 @@ const schema = (
   "CREATE TABLE IF NOT EXISTS assignments (skillId TEXT NOT NULL REFERENCES skills(id), projectId TEXT NOT NULL REFERENCES projects(id), PRIMARY KEY(skillId, projectId));" +
   "CREATE TABLE IF NOT EXISTS deployments (id TEXT PRIMARY KEY, skillId TEXT NOT NULL REFERENCES skills(id), projectId TEXT NOT NULL REFERENCES projects(id)," +
   "destination TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, observation TEXT NOT NULL);" +
-  "CREATE UNIQUE INDEX IF NOT EXISTS active_deployment ON deployments(skillId, projectId) WHERE state IN ('applying','applied','undoing');"
+  "CREATE UNIQUE INDEX IF NOT EXISTS active_deployment ON deployments(skillId, projectId) WHERE state IN ('applying','applied','undoing');" +
+  "CREATE TABLE IF NOT EXISTS skill_metadata (skillId TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE, data TEXT NOT NULL);" +
+  "CREATE TABLE IF NOT EXISTS loadouts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);" +
+  "CREATE TABLE IF NOT EXISTS loadout_skills (loadoutId TEXT NOT NULL REFERENCES loadouts(id), skillId TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE, PRIMARY KEY(loadoutId, skillId));"
 );
 
 const unknown = (detail: string): Observation => ({ status: "unknown", detail });
 const rowOrder = " ORDER BY rowid DESC";
+const skillQuery = "SELECT s.*, m.data AS metadata FROM skills s LEFT JOIN skill_metadata m ON m.skillId = s.id";
+const defaultMetadata: SkillMetadata = { category: "", tags: [], rating: 0, sourceUrl: "" };
+
+function unpackSkill({ files, metadata, ...row }: SkillRow): Skill {
+  return { ...row, ...defaultMetadata, ...(metadata ? JSON.parse(metadata) as SkillMetadata : {}), files: JSON.parse(files) as string[] };
+}
 
 export class Spellbook {
   private readonly db: DatabaseSync;
   private readonly library: string;
+  private readonly dataRoot: string;
   private readonly reviews = new Map<string, ApprovedReview>();
 
-  constructor(dataDir: string, private readonly observe: Observe) {
+  constructor(dataDir: string, private readonly observe: Observe,
+    private readonly codexHome = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"))) {
     mkdirSync(dataDir, { recursive: true });
     const dataRoot = realpathSync(dataDir);
+    this.dataRoot = dataRoot;
     this.library = join(dataRoot, "library");
     if (!entryAt(this.library)) mkdirSync(this.library);
     plainDirectory(this.library);
@@ -43,13 +57,28 @@ export class Spellbook {
 
   close() { this.db.close(); }
 
+  prepareDemo(contents: Buffer) {
+    const demo = join(this.dataRoot, "demo");
+    const source = join(demo, "spellbook-demo-check");
+    const projectFolder = join(demo, "Spellbook Test Project");
+    for (const folder of [demo, source, projectFolder]) {
+      if (!entryAt(folder)) mkdirSync(folder);
+      plainDirectory(folder);
+    }
+    const skillFile = join(source, "SKILL.md");
+    if (!entryAt(skillFile)) writeFileSync(skillFile, contents, { flag: "wx" });
+    const existing = this.db.prepare("SELECT id FROM skills WHERE source = ? COLLATE NOCASE").get(source) as { id: string } | undefined;
+    return { skill: existing ? this.skill(existing.id) : this.importSkill(source), project: this.addProject(projectFolder) };
+  }
+
   private skill(id: string): Skill {
-    const row = this.db.prepare("SELECT * FROM skills WHERE id = ?").get(id) as SkillRow | undefined;
+    const row = this.db.prepare(skillQuery + " WHERE s.id = ?").get(id) as SkillRow | undefined;
     if (!row) throw new Error("The skill is no longer in the library.");
-    return { ...row, files: JSON.parse(row.files) as string[] };
+    return unpackSkill(row);
   }
 
   private project(id: string): Project {
+    if (id === globalScope) return { id, name: "All projects", root: this.codexHome };
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Project | undefined;
     if (!row) throw new Error("The project is no longer in Spellbook.");
     return row;
@@ -84,6 +113,7 @@ export class Spellbook {
     if (lstatSync(folder).isSymbolicLink()) throw new Error("Choose the actual project folder instead of a filesystem link.");
     const root = realpathSync(folder);
     plainDirectory(root);
+    if (samePath(root, this.codexHome)) throw new Error("Choose a project folder. The Codex home is reserved for global deployment.");
     const existing = this.db.prepare("SELECT * FROM projects WHERE root = ?").get(root) as Project | undefined;
     if (existing) return existing;
     const project = { id: randomUUID(), name: basename(root) || root, root };
@@ -91,29 +121,112 @@ export class Spellbook {
     return project;
   }
 
-  assign(skillId: string, projectId: string) {
+  documents(skillId: string) {
     this.skill(skillId);
-    this.project(projectId);
-    this.db.prepare("INSERT OR IGNORE INTO assignments VALUES (?, ?)").run(skillId, projectId);
+    const { files } = readPackage(join(this.library, skillId));
+    return {
+      skill: files.find(file => file.name === "SKILL.md")!.bytes.toString("utf8"),
+      readme: files.find(file => /^readme(?:\.md|\.txt)?$/iu.test(file.name))?.bytes.toString("utf8") ?? null,
+      commands: files.filter(file => /^commands\/.+\.md$/iu.test(file.name)).map(file => file.name),
+    };
   }
 
-  unassign(skillId: string, projectId: string) {
-    this.db.prepare("DELETE FROM assignments WHERE skillId = ? AND projectId = ?").run(skillId, projectId);
-    for (const [token, review] of this.reviews) {
-      if (review.skillId === skillId && review.projectId === projectId) this.reviews.delete(token);
+  saveMetadata(skillId: string, input: SkillMetadata) {
+    this.skill(skillId);
+    if (!input || typeof input.category !== "string" || input.category.length > 60 ||
+        typeof input.sourceUrl !== "string" || input.sourceUrl.length > 2_000 ||
+        !Number.isInteger(input.rating) || input.rating < 0 || input.rating > 5 ||
+        !Array.isArray(input.tags) || input.tags.length > 24 ||
+        input.tags.some(tag => typeof tag !== "string" || tag.length > 40)) {
+      throw new Error("Use a category up to 60 characters, up to 24 short tags, and a rating from zero to five.");
+    }
+    const sourceUrl = input.sourceUrl.trim();
+    if (sourceUrl && !/^https:\/\//iu.test(sourceUrl)) throw new Error("Enter a source URL starting with https://.");
+    const clean = { category: input.category.trim(), rating: input.rating, sourceUrl,
+      tags: [...new Set(input.tags.map(tag => tag.trim()).filter(Boolean))] };
+    this.db.prepare("INSERT OR REPLACE INTO skill_metadata VALUES (?, ?)").run(skillId, JSON.stringify(clean));
+  }
+
+  saveSkill(skillId: string, text: string) {
+    const skill = this.skill(skillId);
+    const metadata = parseSkillMetadata(text);
+    if (metadata.name !== skill.name) throw new Error("Keep the skill name when editing an existing library entry.");
+    const root = join(this.library, skillId);
+    const { files } = readPackage(root);
+    const total = files.filter(file => file.name !== "SKILL.md").reduce((sum, file) => sum + file.bytes.length, Buffer.byteLength(text));
+    if (total > 32 * 1024 * 1024) throw new Error("The skill exceeds the 32 MB package limit.");
+    const stage = mkdtempSync(join(this.library, ".edit-"));
+    try {
+      const staged = join(stage, "SKILL.md");
+      writeFileSync(staged, text, { flag: "wx" });
+      renameSync(staged, join(root, "SKILL.md"));
+      this.db.prepare("UPDATE skills SET description = ? WHERE id = ?").run(metadata.description, skillId);
+    } finally {
+      this.cleanStage(stage);
     }
   }
 
-  private requireAssignment(skillId: string, projectId: string) {
-    if (!this.db.prepare("SELECT 1 FROM assignments WHERE skillId = ? AND projectId = ?").get(skillId, projectId)) {
-      throw new Error("Save the project assignment before applying a deployment.");
+  addToLoadout(skillId: string, loadoutId: string | null, newName: string) {
+    this.skill(skillId);
+    if (loadoutId) {
+      if (!this.db.prepare("SELECT id FROM loadouts WHERE id = ?").get(loadoutId)) throw new Error("That loadout no longer exists.");
+      this.db.prepare("INSERT OR IGNORE INTO loadout_skills VALUES (?, ?)").run(loadoutId, skillId);
+      return;
+    }
+    const name = newName.trim();
+    if (!name || name.length > 80) throw new Error("Enter a loadout name up to 80 characters.");
+    if (this.db.prepare("SELECT id FROM loadouts WHERE name = ?").get(name)) throw new Error("A loadout already uses that name.");
+    const id = randomUUID();
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("INSERT INTO loadouts VALUES (?, ?)").run(id, name);
+      this.db.prepare("INSERT INTO loadout_skills VALUES (?, ?)").run(id, skillId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  removeFromLoadout(skillId: string, loadoutId: string) {
+    this.db.prepare("DELETE FROM loadout_skills WHERE skillId = ? AND loadoutId = ?").run(skillId, loadoutId);
+  }
+
+  uninstall(skillId: string) {
+    this.skill(skillId);
+    if (this.db.prepare("SELECT 1 FROM deployments WHERE skillId = ? AND state IN ('applying','applied','undoing')").get(skillId)) {
+      throw new Error("Remove the skill from its deployments before uninstalling it.");
+    }
+    const source = join(this.library, skillId);
+    plainDirectory(source);
+    const stage = mkdtempSync(join(this.library, ".uninstall-"));
+    const moved = join(stage, "package");
+    let isolated = false;
+    this.db.exec("BEGIN");
+    try {
+      renameSync(source, moved);
+      isolated = true;
+      this.db.prepare("DELETE FROM deployments WHERE skillId = ?").run(skillId);
+      this.db.prepare("DELETE FROM assignments WHERE skillId = ?").run(skillId);
+      this.db.prepare("DELETE FROM skills WHERE id = ?").run(skillId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      if (isolated) renameSync(moved, source);
+      throw error;
+    } finally {
+      if (!entryAt(moved) || !this.db.prepare("SELECT id FROM skills WHERE id = ?").get(skillId)) this.cleanStage(stage);
     }
   }
 
   private target(project: Project, name: string, create: boolean) {
-    plainDirectory(project.root);
+    if (project.id === globalScope && !entryAt(project.root)) {
+      plainDirectory(dirname(project.root));
+      if (create) mkdirSync(project.root);
+    }
+    if (entryAt(project.root) || project.id !== globalScope) plainDirectory(project.root);
     let root = project.root;
-    for (const part of [".agents", "skills"]) {
+    for (const part of project.id === globalScope ? ["skills"] : [".agents", "skills"]) {
       root = join(root, part);
       if (!entryAt(root) && create) mkdirSync(root);
       if (entryAt(root)) plainDirectory(root);
@@ -126,31 +239,35 @@ export class Spellbook {
   }
 
   preview(skillId: string, projectId: string): Review {
-    this.requireAssignment(skillId, projectId);
     const skill = this.skill(skillId);
     const project = this.project(projectId);
+    this.checkDeploymentScope(skill, projectId);
     const pack = readPackage(join(this.library, skillId));
     if (pack.name !== skill.name) throw new Error("The library package name has changed. Import it again before deployment.");
     const destination = this.target(project, skill.name, false);
     this.requireEmptyTarget(destination);
     const review = { token: randomUUID(), skillId, projectId, skillName: skill.name,
       projectName: project.name, destination, files: fileNames(pack) };
+    this.reviews.clear();
     this.reviews.set(review.token, { ...review, digest: pack.digest });
     return review;
   }
 
   async apply(token: string): Promise<Deployment> {
     const review = this.reviews.get(token);
-    if (!review) throw new Error("The review or assignment has changed. Review the deployment again.");
+    if (!review) throw new Error("The review expired. Review the deployment again.");
     this.reviews.delete(token);
-    this.requireAssignment(review.skillId, review.projectId);
     const project = this.project(review.projectId);
+    this.checkDeploymentScope(this.skill(review.skillId), review.projectId);
     const pack = readPackage(join(this.library, review.skillId));
     if (pack.digest !== review.digest) throw new Error("The library copy changed. Review the updated package before applying.");
     const target = this.target(project, review.skillName, false);
     if (!samePath(target, review.destination)) throw new Error("The project destination changed. Review again.");
     this.requireEmptyTarget(target);
     const id = randomUUID();
+    if (project.id === globalScope) {
+      this.db.prepare("INSERT OR IGNORE INTO projects VALUES (?, ?, ?)").run(project.id, project.name, project.root);
+    }
     this.db.prepare("INSERT INTO deployments VALUES (?, ?, ?, ?, ?, 'applying', ?)").run(
       id, review.skillId, review.projectId, target, pack.digest, JSON.stringify(unknown("Verification pending.")),
     );
@@ -159,6 +276,7 @@ export class Spellbook {
     let installed = false;
     try {
       // At the project root, this directory is on the destination volume and outside skill discovery.
+      this.target(project, review.skillName, true);
       staging = mkdtempSync(join(project.root, ".spellbook-"));
       const stagedSkill = join(staging, "package");
       writePackage(stagedSkill, pack);
@@ -179,12 +297,28 @@ export class Spellbook {
     return this.publicDeployment(this.deployment(id));
   }
 
-  async undo(id: string): Promise<Deployment> {
+  private checkDeploymentScope(skill: Skill, projectId: string) {
+    const active = this.db.prepare(
+      "SELECT d.projectId FROM deployments d JOIN skills s ON s.id = d.skillId " +
+      "WHERE s.name = ? AND d.state IN ('applying','applied','undoing')",
+    ).all(skill.name) as { projectId: string }[];
+    if (active.some(row => row.projectId === projectId)) throw new Error("A Spellbook deployment already exists for this skill in that scope.");
+    if (active.some(row => row.projectId === globalScope || projectId === globalScope)) {
+      throw new Error("Remove the existing deployment before switching between global and project deployment.");
+    }
+  }
+
+  async remove(id: string): Promise<Deployment> {
     const deployment = this.deployment(id);
     if (deployment.state !== "applied") throw new Error("This action is not an active Spellbook deployment.");
     const project = this.project(deployment.projectId);
+    const path = this.deploymentPath(deployment);
+    if (!entryAt(path)) {
+      this.setState(id, "undone", await this.observeSafely(project, path));
+      return this.publicDeployment(this.deployment(id));
+    }
     this.requireOwned(deployment);
-    this.setState(id, "undoing", unknown("Undo in progress."));
+    this.setState(id, "undoing", unknown("Removal in progress."));
     let staging: string | undefined;
     let isolated = false;
     try {
@@ -195,14 +329,14 @@ export class Spellbook {
       isolated = true;
       this.requireOwnedFiles(deployment, stagedSkill);
     } catch (error) {
-      this.setState(id, "applied", unknown("Undo did not complete."));
+      this.setState(id, "applied", unknown("Removal did not complete."));
       if (staging && isolated) {
         try {
           const target = this.target(project, this.skill(deployment.skillId).name, false);
           this.requireEmptyTarget(target);
           renameSync(join(staging, "package"), target);
         } catch {
-          throw new Error(`Undo found changed files and could not move them back. The files are preserved in ${staging}.`);
+          throw new Error(`Removal found changed files and could not move them back. The files are preserved in ${staging}.`);
         }
       }
       if (staging) this.cleanStage(staging);
@@ -225,10 +359,15 @@ export class Spellbook {
     }
   }
 
-  private requireOwned(deployment: DeploymentRow) {
+  private deploymentPath(deployment: DeploymentRow) {
     const project = this.project(deployment.projectId);
     const path = this.target(project, this.skill(deployment.skillId).name, false);
-    if (!samePath(path, deployment.destination)) throw new Error("The project destination has changed.");
+    if (!samePath(path, deployment.destination)) throw new Error("The deployment destination has changed.");
+    return path;
+  }
+
+  private requireOwned(deployment: DeploymentRow) {
+    const path = this.deploymentPath(deployment);
     this.requireOwnedFiles(deployment, path);
   }
 
@@ -276,23 +415,27 @@ export class Spellbook {
     this.db.prepare("UPDATE deployments SET state = ?, observation = ? WHERE id = ?").run(state, JSON.stringify(observation), id);
   }
 
-  private publicDeployment(row: DeploymentRow): Deployment {
+  private publicDeployment(row: DeploymentRow, checkFiles = false): Deployment {
     let conflict = false;
-    if (row.state === "applied") {
+    if (checkFiles && row.state === "applied") {
       try { this.requireOwned(row); } catch { conflict = true; }
     }
     const { digest: _privateDigest, ...rest } = row;
     return { ...rest, observation: JSON.parse(row.observation) as Observation, conflict };
   }
 
+  inspect(id: string) { return this.publicDeployment(this.deployment(id), true); }
+
   view(): View {
-    const rows = this.db.prepare("SELECT * FROM skills" + rowOrder).all() as SkillRow[];
+    const rows = this.db.prepare(skillQuery + " ORDER BY s.rowid DESC").all() as SkillRow[];
+    const members = this.db.prepare("SELECT loadoutId, skillId FROM loadout_skills").all() as { loadoutId: string; skillId: string }[];
+    const loadouts = this.db.prepare("SELECT * FROM loadouts ORDER BY name").all() as Omit<Loadout, "skillIds">[];
     return {
-      skills: rows.map(row => ({ ...row, files: JSON.parse(row.files) as string[] })),
-      projects: this.db.prepare("SELECT * FROM projects" + rowOrder).all() as Project[],
-      assignments: this.db.prepare("SELECT * FROM assignments" + rowOrder).all() as Assignment[],
-      deployments: (this.db.prepare("SELECT * FROM deployments" + rowOrder).all() as DeploymentRow[])
+      skills: rows.map(unpackSkill),
+      projects: this.db.prepare("SELECT * FROM projects WHERE id != ?" + rowOrder).all(globalScope) as Project[],
+      deployments: (this.db.prepare("SELECT * FROM deployments WHERE state = 'applied'" + rowOrder).all() as DeploymentRow[])
         .map(row => this.publicDeployment(row)),
+      loadouts: loadouts.map(loadout => ({ ...loadout, skillIds: members.filter(member => member.loadoutId === loadout.id).map(member => member.skillId) })),
     };
   }
 }
