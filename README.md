@@ -27,7 +27,7 @@ npm run test:packaged
 
 The build uses Electron, React, TypeScript, Vite, and SQLite. The unpacked Windows package is written to `release/Spellbook-win32-x64`. Keep the executable with its companion files.
 
-**Checkpoint.** The build and eight test results passed, including a check against installed Codex. Codex listed the skill in Project A, never listed it in Project B, and stopped listing it after undo. The tests also covered SQLite persistence and preservation of external files. Packaging could not download the Electron runtime from GitHub in the current environment. The separate packaged acceptance test covers the desktop UI and remains pending.
+**Acceptance.** Eight service test results and the packaged Windows UI test passed. Codex listed the skill in Project A, left it out of Project B, and stopped listing it after undo. The packaged test confirmed that state survives closing and reopening Spellbook, that an existing folder blocks deployment, and that an external edit blocks undo. It supplies temporary paths to the folder picker and uses a separate Codex home.
 
 Plugin inspection and verified enable/disable controls are V1 objectives after this slice.
 
