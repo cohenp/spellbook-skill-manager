@@ -77,6 +77,7 @@ summary { cursor: pointer; font-weight: 600; }
 details { margin: .6rem 0; }
 .files li, .path { overflow-wrap: anywhere; }
 .path { display: block; margin: .4rem 0; }
+.plugin-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre, .editor { max-width: 100%; background: #f5f8f6; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 5px; padding: .75rem; }
 pre { max-height: 28rem; overflow: auto; }
 .editor { width: 100%; min-height: 16rem; resize: vertical; margin-top: .75rem; font-family: Consolas, monospace; }

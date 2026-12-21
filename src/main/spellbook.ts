@@ -5,8 +5,8 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { globalScope } from "../shared/contracts.js";
-import type { Deployment, Loadout, Observation, Project, Review, Skill, SkillMetadata, View } from "../shared/contracts.js";
+import { globalScope, skillCategories } from "../shared/contracts.js";
+import type { Deployment, Loadout, LoadoutPlugin, Observation, Project, Review, Skill, SkillMetadata, View } from "../shared/contracts.js";
 import { entryAt, fileNames, ownershipFile, parseSkillMetadata, plainDirectory, readPackage, samePath, writePackage } from "./packages.js";
 
 export type Observe = (projectRoot: string, skillPath: string) => Promise<Observation>;
@@ -24,7 +24,8 @@ const schema = (
   "CREATE UNIQUE INDEX IF NOT EXISTS active_deployment ON deployments(skillId, projectId) WHERE state IN ('applying','applied','undoing');" +
   "CREATE TABLE IF NOT EXISTS skill_metadata (skillId TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE, data TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS loadouts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);" +
-  "CREATE TABLE IF NOT EXISTS loadout_skills (loadoutId TEXT NOT NULL REFERENCES loadouts(id), skillId TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE, PRIMARY KEY(loadoutId, skillId));"
+  "CREATE TABLE IF NOT EXISTS loadout_skills (loadoutId TEXT NOT NULL REFERENCES loadouts(id), skillId TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE, PRIMARY KEY(loadoutId, skillId));" +
+  "CREATE TABLE IF NOT EXISTS loadout_plugins (loadoutId TEXT NOT NULL REFERENCES loadouts(id) ON DELETE CASCADE, pluginId TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(loadoutId, pluginId));"
 );
 
 const unknown = (detail: string): Observation => ({ status: "unknown", detail });
@@ -132,13 +133,16 @@ export class Spellbook {
   }
 
   saveMetadata(skillId: string, input: SkillMetadata) {
-    this.skill(skillId);
+    const current = this.skill(skillId);
     if (!input || typeof input.category !== "string" || input.category.length > 60 ||
         typeof input.sourceUrl !== "string" || input.sourceUrl.length > 2_000 ||
         !Number.isInteger(input.rating) || input.rating < 0 || input.rating > 5 ||
         !Array.isArray(input.tags) || input.tags.length > 24 ||
         input.tags.some(tag => typeof tag !== "string" || tag.length > 40)) {
       throw new Error("Use a category up to 60 characters, up to 24 short tags, and a rating from zero to five.");
+    }
+    if (input.category && input.category !== current.category && !skillCategories.some(category => category === input.category)) {
+      throw new Error("Choose a category from the preset list. Use tags for your own labels.");
     }
     const sourceUrl = input.sourceUrl.trim();
     if (sourceUrl && !/^https:\/\//iu.test(sourceUrl)) throw new Error("Enter a source URL starting with https://.");
@@ -168,24 +172,48 @@ export class Spellbook {
 
   addToLoadout(skillId: string, loadoutId: string | null, newName: string) {
     this.skill(skillId);
+    this.saveLoadoutMember(loadoutId, newName, id => {
+      this.db.prepare("INSERT OR IGNORE INTO loadout_skills VALUES (?, ?)").run(id, skillId);
+    });
+  }
+
+  private saveLoadoutMember(loadoutId: string | null, newName: string, add: (id: string) => void) {
     if (loadoutId) {
       if (!this.db.prepare("SELECT id FROM loadouts WHERE id = ?").get(loadoutId)) throw new Error("That loadout no longer exists.");
-      this.db.prepare("INSERT OR IGNORE INTO loadout_skills VALUES (?, ?)").run(loadoutId, skillId);
+      add(loadoutId);
       return;
     }
-    const name = newName.trim();
-    if (!name || name.length > 80) throw new Error("Enter a loadout name up to 80 characters.");
-    if (this.db.prepare("SELECT id FROM loadouts WHERE name = ?").get(name)) throw new Error("A loadout already uses that name.");
-    const id = randomUUID();
     this.db.exec("BEGIN");
     try {
-      this.db.prepare("INSERT INTO loadouts VALUES (?, ?)").run(id, name);
-      this.db.prepare("INSERT INTO loadout_skills VALUES (?, ?)").run(id, skillId);
+      add(this.createLoadout(newName));
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  createLoadout(newName: string) {
+    const name = newName.trim();
+    if (!name || name.length > 80) throw new Error("Enter a loadout name up to 80 characters.");
+    if (this.db.prepare("SELECT id FROM loadouts WHERE name = ?").get(name)) throw new Error("A loadout already uses that name.");
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO loadouts VALUES (?, ?)").run(id, name);
+    return id;
+  }
+
+  addPluginToLoadout(loadoutId: string | null, plugin: LoadoutPlugin, newName = "") {
+    if (!plugin || typeof plugin.id !== "string" || !plugin.id || plugin.id.length > 512 ||
+        typeof plugin.name !== "string" || !plugin.name || plugin.name.length > 256) {
+      throw new Error("Choose an installed Codex plugin.");
+    }
+    this.saveLoadoutMember(loadoutId, newName, id => {
+      this.db.prepare("INSERT OR IGNORE INTO loadout_plugins VALUES (?, ?, ?)").run(id, plugin.id, plugin.name);
+    });
+  }
+
+  removePluginFromLoadout(loadoutId: string, pluginId: string) {
+    this.db.prepare("DELETE FROM loadout_plugins WHERE loadoutId = ? AND pluginId = ?").run(loadoutId, pluginId);
   }
 
   removeFromLoadout(skillId: string, loadoutId: string) {
@@ -241,13 +269,14 @@ export class Spellbook {
   preview(skillId: string, projectId: string): Review {
     const skill = this.skill(skillId);
     const project = this.project(projectId);
-    this.checkDeploymentScope(skill, projectId);
+    const replacements = this.deploymentReplacements(skill, projectId);
     const pack = readPackage(join(this.library, skillId));
     if (pack.name !== skill.name) throw new Error("The library package name has changed. Import it again before deployment.");
     const destination = this.target(project, skill.name, false);
     this.requireEmptyTarget(destination);
     const review = { token: randomUUID(), skillId, projectId, skillName: skill.name,
-      projectName: project.name, destination, files: fileNames(pack) };
+      projectName: project.name, destination, files: fileNames(pack),
+      replaces: replacements.map(row => ({ id: row.id, projectName: this.project(row.projectId).name })) };
     this.reviews.clear();
     this.reviews.set(review.token, { ...review, digest: pack.digest });
     return review;
@@ -258,7 +287,10 @@ export class Spellbook {
     if (!review) throw new Error("The review expired. Review the deployment again.");
     this.reviews.delete(token);
     const project = this.project(review.projectId);
-    this.checkDeploymentScope(this.skill(review.skillId), review.projectId);
+    const replacements = this.deploymentReplacements(this.skill(review.skillId), review.projectId);
+    if (replacements.length !== review.replaces.length || replacements.some((row, index) => row.id !== review.replaces[index].id)) {
+      throw new Error("The project's deployments changed. Review the global deployment again.");
+    }
     const pack = readPackage(join(this.library, review.skillId));
     if (pack.digest !== review.digest) throw new Error("The library copy changed. Review the updated package before applying.");
     const target = this.target(project, review.skillName, false);
@@ -292,29 +324,67 @@ export class Spellbook {
       if (staging) this.cleanStage(staging);
     }
     this.setState(id, "applied", unknown("Files copied. Verification pending."));
-    const result = await this.observeSafely(project, target);
+    let result = await this.observeSafely(project, target);
     this.setState(id, "applied", result);
+    if (replacements.length) {
+      result = await this.finishPromotion(replacements, result);
+      this.setState(id, "applied", result);
+    }
     return this.publicDeployment(this.deployment(id));
   }
 
-  private checkDeploymentScope(skill: Skill, projectId: string) {
+  private deploymentReplacements(skill: Skill, projectId: string) {
     const active = this.db.prepare(
-      "SELECT d.projectId FROM deployments d JOIN skills s ON s.id = d.skillId " +
-      "WHERE s.name = ? AND d.state IN ('applying','applied','undoing')",
-    ).all(skill.name) as { projectId: string }[];
+      "SELECT d.* FROM deployments d JOIN skills s ON s.id = d.skillId " +
+      "WHERE s.name = ? AND d.state IN ('applying','applied','undoing') ORDER BY d.rowid",
+    ).all(skill.name) as DeploymentRow[];
     if (active.some(row => row.projectId === projectId)) throw new Error("A Spellbook deployment already exists for this skill in that scope.");
-    if (active.some(row => row.projectId === globalScope || projectId === globalScope)) {
-      throw new Error("Remove the existing deployment before switching between global and project deployment.");
+    if (projectId !== globalScope) {
+      if (active.some(row => row.projectId === globalScope)) {
+        throw new Error("This project already receives a skill with that name from the global deployment.");
+      }
+      return [];
     }
+    if (active.some(row => row.skillId !== skill.id || row.state !== "applied")) {
+      throw new Error("A different or unfinished deployment uses this skill name. Check its deployment before proceeding.");
+    }
+    for (const row of active) {
+      const path = this.deploymentPath(row);
+      if (entryAt(path)) this.requireOwnedFiles(row, path);
+    }
+    return active;
+  }
+
+  private async finishPromotion(replacements: DeploymentRow[], observation: Observation): Promise<Observation> {
+    if (observation.status !== "verified") {
+      return { ...observation, detail: observation.detail + " Existing project deployments were kept." };
+    }
+    const remaining: string[] = [];
+    for (const row of replacements) {
+      try {
+        await this.withdraw(row, false);
+      } catch {
+        remaining.push(this.project(row.projectId).name);
+      }
+    }
+    const detail = remaining.length
+      ? "Deployed globally. Check the remaining project copies in " + remaining.join(", ") + "."
+      : "Deployed globally. The project copies were replaced by the global deployment.";
+    return { ...observation, detail };
   }
 
   async remove(id: string): Promise<Deployment> {
-    const deployment = this.deployment(id);
+    return this.withdraw(this.deployment(id), true);
+  }
+
+  private async withdraw(deployment: DeploymentRow, verify: boolean): Promise<Deployment> {
+    const { id } = deployment;
     if (deployment.state !== "applied") throw new Error("This action is not an active Spellbook deployment.");
     const project = this.project(deployment.projectId);
+    const check = (path: string) => verify ? this.observeSafely(project, path) : unknown("Project copy replaced by the global deployment.");
     const path = this.deploymentPath(deployment);
     if (!entryAt(path)) {
-      this.setState(id, "undone", await this.observeSafely(project, path));
+      this.setState(id, "undone", await check(path));
       return this.publicDeployment(this.deployment(id));
     }
     this.requireOwned(deployment);
@@ -344,7 +414,7 @@ export class Spellbook {
     }
     this.setState(id, "undone", unknown("Copy removed. Verification pending."));
     this.cleanStage(staging);
-    const result = await this.observeSafely(project, deployment.destination);
+    const result = await check(deployment.destination);
     this.setState(id, "undone", result);
     return this.publicDeployment(this.deployment(id));
   }
@@ -429,13 +499,18 @@ export class Spellbook {
   view(): View {
     const rows = this.db.prepare(skillQuery + " ORDER BY s.rowid DESC").all() as SkillRow[];
     const members = this.db.prepare("SELECT loadoutId, skillId FROM loadout_skills").all() as { loadoutId: string; skillId: string }[];
-    const loadouts = this.db.prepare("SELECT * FROM loadouts ORDER BY name").all() as Omit<Loadout, "skillIds">[];
+    const pluginMembers = this.db.prepare("SELECT loadoutId, pluginId AS id, name FROM loadout_plugins ORDER BY name").all() as (LoadoutPlugin & { loadoutId: string })[];
+    const loadouts = this.db.prepare("SELECT * FROM loadouts ORDER BY name").all() as Pick<Loadout, "id" | "name">[];
     return {
       skills: rows.map(unpackSkill),
       projects: this.db.prepare("SELECT * FROM projects WHERE id != ?" + rowOrder).all(globalScope) as Project[],
       deployments: (this.db.prepare("SELECT * FROM deployments WHERE state = 'applied'" + rowOrder).all() as DeploymentRow[])
         .map(row => this.publicDeployment(row)),
-      loadouts: loadouts.map(loadout => ({ ...loadout, skillIds: members.filter(member => member.loadoutId === loadout.id).map(member => member.skillId) })),
+      loadouts: loadouts.map(loadout => ({
+        ...loadout,
+        skillIds: members.filter(member => member.loadoutId === loadout.id).map(member => member.skillId),
+        plugins: pluginMembers.filter(member => member.loadoutId === loadout.id).map(({ id, name }) => ({ id, name })),
+      })),
     };
   }
 }

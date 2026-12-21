@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { _electron, chromium } from "playwright-core";
-import { observeSkill } from "../dist/main/codex.js";
+import { listInstalledPlugins, observeSkill } from "../dist/main/codex.js";
+import { inspectPluginBundle, readBundledSkill } from "../dist/main/plugin-bundle.js";
 import { Spellbook } from "../dist/main/spellbook.js";
 
 const browserPath = process.env.SPELLBOOK_TEST_CHROME;
@@ -23,11 +25,38 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
     const home = join(root, "codex-home");
     for (const directory of [source, a, b, home]) mkdirSync(directory);
     mkdirSync(join(source, "references"));
+    mkdirSync(join(source, "commands"));
     const name = "spellbook-isolation-fixture";
     const sourceText = "---\nname: " + name + "\ndescription: Inert Spellbook test skill.\n---\nAcceptance fixture only.\n";
     writeFileSync(join(source, "SKILL.md"), sourceText);
     writeFileSync(join(source, "references", "example.txt"), "Supporting file");
+    writeFileSync(join(source, "commands", "brief.md"), "Sample brief command.");
+    writeFileSync(join(source, "commands", "review.md"), "Sample review command.");
     process.env.CODEX_HOME = home;
+    const market = join(root, "fixture-marketplace");
+    const catalog = join(market, ".agents", "plugins");
+    const manifest = join(market, "plugin", ".codex-plugin");
+    mkdirSync(catalog, { recursive: true });
+    mkdirSync(manifest, { recursive: true });
+    writeFileSync(join(catalog, "marketplace.json"), JSON.stringify({
+      name: "spellbook-test", plugins: [{ name: "fixture-helper", source: { source: "local", path: "./plugin" } }],
+    }));
+    writeFileSync(join(manifest, "plugin.json"), JSON.stringify({
+      name: "fixture-helper", version: "1.0.0", description: "Test fixture",
+      interface: { displayName: "Fixture helper", shortDescription: "Test fixture" },
+      skills: "./skills/", mcpServers: "./.mcp.json",
+    }));
+    writeFileSync(join(market, "plugin", ".mcp.json"), JSON.stringify({ mcpServers: { "fixture-docs": { url: "http://127.0.0.1:1/mcp" } } }));
+    for (const skill of ["brief-fixture", "review-fixture"]) {
+      const folder = join(market, "plugin", "skills", skill);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "SKILL.md"), "---\nname: " + skill + "\ndescription: Inert bundled skill.\n---\nBundled skill test content.\n");
+    }
+    const native = (...args) => execFileSync(process.env.SPELLBOOK_CODEX_PATH || "codex.exe", args, {
+      cwd: market, timeout: 15_000, windowsHide: true,
+    });
+    native("plugin", "marketplace", "add", ".");
+    native("plugin", "add", "fixture-helper@spellbook-test");
     const target = join(a, ".agents", "skills", name, "SKILL.md");
     const other = join(b, ".agents", "skills", name, "SKILL.md");
     const dataRoot = join(root, "app-data");
@@ -59,9 +88,12 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
           prepareDemo: () => service.prepareDemo(readFileSync("demo/spellbook-demo-check/SKILL.md")),
           importSkill: () => service.importSkill(folders.shift()),
           addProject: () => service.addProject(folders.shift()),
+          listPlugins: () => listInstalledPlugins(),
+          inspectPlugin: (...args) => inspectPluginBundle(...args),
+          readPluginSkill: (...args) => readBundledSkill(...args),
         };
         for (const key of ["documents", "saveMetadata", "saveSkill", "uninstall", "addToLoadout",
-          "removeFromLoadout", "preview", "apply", "remove", "inspect"]) {
+          "removeFromLoadout", "createLoadout", "addPluginToLoadout", "removePluginFromLoadout", "preview", "apply", "remove", "inspect"]) {
           actions[key] = service[key].bind(service);
         }
         page = await browser.newPage();
@@ -105,7 +137,7 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
 
     await button("Import skill folder").click();
     await page.getByRole("heading", { name }).waitFor();
-    await page.getByLabel("Category", { exact: true }).fill("Testing");
+    await page.getByLabel("Category", { exact: true }).selectOption("Testing");
     await page.getByLabel("Tags, separated by commas").fill("fixture, local test");
     await page.getByLabel("Rating", { exact: true }).selectOption("4");
     await page.getByLabel("Source URL").fill("https://github.com/example/checklist");
@@ -115,10 +147,29 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
     await page.getByLabel("New loadout name").fill("Acceptance");
     await button("Add skill").click();
     await text("Acceptance").waitFor();
+    await button("Plugins").click();
+    await page.getByRole("button", { name: /Fixture helper/ }).click();
+    await page.getByRole("heading", { name: "Fixture helper", exact: true }).waitFor();
+    await text("Enabled in Codex").waitFor();
+    await text("Test fixture").waitFor();
+    await button("brief-fixture").click();
+    await page.getByRole("dialog", { name: "brief-fixture" }).getByText(/Bundled skill test content/).waitFor();
+    await button("Close").click();
+    await button("review-fixture").waitFor();
+    await text("fixture-docs").waitFor();
+    await button("Add to loadout").click();
+    await page.getByLabel("Choose loadout").selectOption({ label: "Acceptance" });
+    await button("Add plugin").click();
+    await button("Acceptance").click();
+    await text("Fixture helper").waitFor();
+    await page.getByRole("button", { name, exact: true }).click();
     await button("Edit SKILL.md").click();
     await page.getByLabel("SKILL.md", { exact: true }).fill(sourceText + "Edited in the app.\n");
     await button("Save skill").click();
     await text("Library copy saved.").waitFor();
+    await text("Package commands").click();
+    await text("commands/brief.md").waitFor();
+    await text("commands/review.md").waitFor();
     assert.equal(readFileSync(join(source, "SKILL.md"), "utf8"), sourceText);
     await projects();
     await button("Add project").click();
@@ -147,6 +198,12 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
     await close();
     close = undefined;
     page = await launch();
+    await button("Loadouts").click();
+    await page.getByRole("button", { name: /Acceptance/ }).click();
+    await text("Fixture helper").waitFor();
+    native("plugin", "remove", "fixture-helper@spellbook-test");
+    await button("Refresh plugins").click();
+    await text("Missing in Codex").waitFor();
     await project("Project A");
     await text("✓ Deployed").waitFor();
     await button("Remove").click();
@@ -173,12 +230,21 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
     await text("Files changed").waitFor();
     assert.equal(readFileSync(target, "utf8"), outsideText);
 
+    await project("Project B");
+    await page.getByLabel("Skill to deploy").selectOption({ label: "spellbook-demo-check" });
+    await button("Deploy skill").click();
+    await button("Deploy").click();
+    await text("✓ Deployed").waitFor();
+    const demoProjectCopy = join(b, ".agents", "skills", "spellbook-demo-check", "SKILL.md");
+    assert.equal(existsSync(demoProjectCopy), true);
     await library();
     await page.locator(".eyeline").getByText("Testing", { exact: true }).waitFor();
     const toggle = page.getByRole("switch", { name: "Global deployment for spellbook-demo-check" });
     await toggle.click();
+    await page.getByRole("dialog").getByText(/replace the project copies/).waitFor();
     await button("Deploy").click();
-    await page.getByRole("status").filter({ hasText: "Deployed to All projects." }).waitFor();
+    await page.getByRole("status").filter({ hasText: "The project copies were replaced" }).waitFor();
+    assert.equal(existsSync(demoProjectCopy), false);
     assert.equal(await toggle.getAttribute("aria-checked"), "true");
     await project("Project B");
     await text("Inherited globally").waitFor();

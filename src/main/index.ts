@@ -2,8 +2,9 @@ import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
-import { observeSkill } from "./codex.js";
-import type { SkillMetadata } from "../shared/contracts.js";
+import { listInstalledPlugins, observeSkill, readConnectorTools } from "./codex.js";
+import { inspectPluginBundle, readBundledSkill } from "./plugin-bundle.js";
+import type { LoadoutPlugin, SkillMetadata } from "../shared/contracts.js";
 import type { Spellbook } from "./spellbook.js";
 
 const page = fileURLToPath(new URL("../renderer/index.html", import.meta.url));
@@ -33,13 +34,15 @@ function getStore() {
   return loadingStore;
 }
 
-function action(name: string, handler: (service: Spellbook, ...args: unknown[]) => unknown) {
+function action(name: string, handler: (service: Spellbook, ...args: unknown[]) => unknown, queue = true) {
   ipcMain.handle("spellbook:" + name, (event, ...args) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== localPage ||
         event.senderFrame !== event.sender.mainFrame) {
       throw new Error("This action is only available inside Spellbook.");
     }
-    const next = work.then(async () => handler(await getStore(), ...args));
+    const run = async () => handler(await getStore(), ...args);
+    if (!queue) return run();
+    const next = work.then(run);
     work = next.catch(() => {});
     return next;
   });
@@ -76,6 +79,16 @@ async function open() {
   action("add-to-loadout", (service, skill, loadout, name) =>
     service.addToLoadout(id(skill), loadout === null ? null : id(loadout), text(name, 80)));
   action("remove-from-loadout", (service, skill, loadout) => service.removeFromLoadout(id(skill), id(loadout)));
+  action("list-plugins", () => listInstalledPlugins(), false);
+  action("inspect-plugin", (_service, plugin, version) => inspectPluginBundle(text(plugin, 512), version === null ? null : text(version, 192)), false);
+  action("read-plugin-skill", (_service, plugin, version, path) =>
+    readBundledSkill(text(plugin, 512), version === null ? null : text(version, 192), text(path, 2048)), false);
+  action("read-plugin-tools", (_service, plugin, version) =>
+    readConnectorTools(inspectPluginBundle(text(plugin, 512), version === null ? null : text(version, 192)).connectors), false);
+  action("create-loadout", (service, name) => service.createLoadout(text(name, 80)));
+  action("add-plugin-to-loadout", (service, loadout, plugin, name) =>
+    service.addPluginToLoadout(loadout === null ? null : id(loadout), plugin as LoadoutPlugin, text(name, 80)));
+  action("remove-plugin-from-loadout", (service, loadout, plugin) => service.removePluginFromLoadout(id(loadout), text(plugin, 512)));
   action("preview", (service, skill, project) => service.preview(id(skill), id(project)));
   action("apply", (service, token) => service.apply(id(token)));
   action("remove", (service, deployment) => service.remove(id(deployment)));

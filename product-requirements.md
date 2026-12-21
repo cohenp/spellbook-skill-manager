@@ -49,6 +49,12 @@ The preview shows the affected scope, the proposed changes, and any known restar
 
 ## Capability handoff
 
+The next workflow centers on a **read-only Plugins page** and **mixed loadouts**. A loadout holds standalone skill IDs and Codex plugin IDs. Saving it changes Spellbook's library only. Show missing and disabled plugins in saved loadouts so users know what to check in Codex.
+
+Skill categories come from a preset list. Tags are user-defined. Keep existing categories available on records that already use them. Under **Use in Codex**, show the native skill mention and all declared package commands when they can be identified. Package command files are documentation until a client-specific invocation has been verified.
+
+Project handoff should open Codex and make the project path easy to copy on Windows. Confirm direct project navigation before promising it. The separate installed-skill inventory and bulk import can follow. Start with known Codex skill roots and user-selected folders, preview duplicates, and import library copies. Keep finding a skill separate from deploying it.
+
 For tasks started through Spellbook, skills and plugins share the same handoff: the user selects the capabilities and Spellbook prepares a prompt requesting them. Ordinary Codex conversations retain their current behavior. Installation, enablement, permissions, and sign-in for plugins are native prerequisites. Verify how to carry native mentions into the Windows desktop client. [Codex plugins](https://learn.chatgpt.com/docs/plugins)
 
 An already-deployed skill could also be named in a task prompt. A library-only skill stays outside Codex until the user explicitly deploys it.

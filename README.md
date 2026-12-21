@@ -11,6 +11,8 @@ Spellbook is a local-first desktop app for managing AI agent capabilities. The W
 
 Spellbook checks its deployment record, ownership marker, and package contents before removing a deployed copy. Existing external files and externally edited copies stay in place.
 
+You can turn global on while the skill is deployed to projects. The single confirmation lists those projects. Spellbook keeps their copies until Codex verifies the global copy, then removes the copies it owns to avoid duplicate entries. Turning global off later removes global availability and does not recreate the former project deployments.
+
 ## Run and verify
 
 From PowerShell on Windows with Node.js 24 and Codex installed:
@@ -31,9 +33,9 @@ To try it from Windows File Explorer, double-click `release/Open Spellbook.cmd`.
 
 **Acceptance.** The tests cover project isolation, global discovery in two projects, restart persistence, and preservation of external files. The packaged test supplies temporary paths to the folder picker and uses a separate Codex home.
 
-The current unsigned package builds, but Windows Smart App Control blocked its executable on the test machine. The same workflow passed in Chrome using the built UI, the real deployment service, and a disposable Codex home. To run that test separately, set `SPELLBOOK_TEST_CHROME` to the local Chrome executable and run `npm run test:packaged` after building.
+The Windows package is unsigned. The latest build passed the packaged acceptance test on the test machine. If Windows blocks the package, you can test the built UI separately with a disposable Codex home. Set `SPELLBOOK_TEST_CHROME` to the local Chrome executable and run `npm run test:packaged` after building.
 
-Loadouts in this preview store skill membership. Plugin inspection and verified enable/disable controls, marketplace imports, project loadout application, and opt-in Codex usage remain separate V1 work.
+**Plugins** lists installed Codex plugins. Open a card to see its description, version, enabled state, bundled skills, and loadouts. Open a bundled skill to read its `SKILL.md`, or request the connector tool catalogue when available. Spellbook lists declared MCP servers without starting them. **Loadouts** can save standalone skills and plugin references together. A saved plugin stays in its loadout if it is later removed from Codex. Applying a loadout to a project, plugin controls, marketplace imports, and opt-in usage remain separate V1 work.
 
 ## Project docs
 

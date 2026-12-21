@@ -38,6 +38,15 @@ A fresh baseline chat omitted the decision-brief format. Fresh chats while the s
 
 The library preview now combines a direct assignment with deployment and uses Remove to withdraw the project copy. Native tests for the preview confirmed project isolation and global discovery in two fresh inventories. They used a disposable Codex home.
 
+## Plugin viewer and loadout follow-up
+
+- **Verified on the installed Windows build.** The app server's installed-only inventory returned 98 records for the current profile, including 85 from the Codex marketplace. The local-only CLI list returned 13. Spellbook prefers the installed inventory and labels the CLI fallback as local-only. A disposable local-marketplace plugin stayed installed with enablement off. Account-only entries without a local installation and actual task use remain unverified.
+- **Local plugin enablement verified.** In a disposable profile, `config/value/write` changed the local marketplace plugin's exact `plugins."<id>".enabled` setting to false and back to true. Fresh native installed listings reported both changes. Applying controls to account-managed plugins and refresh timing in existing Desktop conversations are still open.
+- **Plugin contents verified.** Spellbook read 15 bundled skill entries from the installed Superpowers package. Codex returned 27 display-only tool summaries for Asana. MCP server declarations identify the servers present in a package. Reading those declarations does not discover individual server tools.
+- **Activation test to run.** In a disposable profile, use one plugin with a recognizable bundled skill and an inert local tool. Compare a fresh matching request with the plugin enabled, the same request with an explicit mention, and the same request after disabling the plugin. Verify the loaded skill path or tool trace. Repeat in an already-open chat to see when a change takes effect. A text request to use the plugin can steer Codex only when the required capability is available.
+- **Command presentation.** The library test fixture contains two files under `commands/` and verifies that Spellbook returns both. This establishes package inspection. Native slash registration for those files has not been demonstrated.
+- **Windows handoff.** The installed CLI exposes `codex app [PATH]`. The official CLI reference says Windows prints the workspace path to open. Treat opening the exact Desktop project in one step as unverified. [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference)
+
 ## References
 
 - [Phase 2 experiment plan](technical-feasibility-plan.md)
