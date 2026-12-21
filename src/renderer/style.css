@@ -90,6 +90,25 @@ dialog label + label { margin-top: .6rem; }
 .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .9rem; }
 .notice { border: 1px solid #b7d4c6; background: var(--pale); border-radius: 5px; padding: .7rem .85rem; margin-bottom: 1rem; }
 .notice.error { border-color: #e6be91; background: #fff1df; color: #743b12; }
+.tabs { display: flex; gap: .45rem; flex-wrap: wrap; margin-bottom: 1rem; border-bottom: 1px solid var(--line); padding-bottom: .65rem; }
+.tabs button[aria-selected=true] { background: var(--accent); color: white; border-color: var(--accent); }
+.chip-bar { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem; }
+.chip-button { min-height: 30px; padding: .2rem .65rem; border-radius: 20px; font-size: .82rem; font-weight: 500; background: #edf2ef; border-color: transparent; }
+.chip-button:hover:not(:disabled) { background: var(--pale); border-color: var(--accent); }
+.discover-list { display: grid; gap: .65rem; }
+.discover-row { display: flex; align-items: flex-start; justify-content: space-between; gap: .85rem; padding: .9rem 1rem; background: white; border: 1px solid var(--line); border-radius: 7px; }
+.discover-main { display: flex; align-items: flex-start; gap: .7rem; min-width: 0; flex: 1; }
+.discover-main input[type=checkbox] { width: 18px; height: 18px; min-height: 0; margin-top: .2rem; flex: none; accent-color: var(--accent); }
+.discover-meta { min-width: 0; flex: 1; display: grid; gap: .2rem; }
+.checkbox-label { display: inline-flex; align-items: center; gap: .45rem; font-weight: 500; cursor: pointer; }
+.checkbox-label input[type=checkbox] { width: 17px; height: 17px; min-height: 0; accent-color: var(--accent); }
+.stack { display: grid; gap: 1rem; }
+.stack + .stack, section.card + section.card { margin-top: 1rem; }
+.mcp-card { display: grid; gap: .6rem; padding: 1.05rem; }
+.mcp-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
+.handoff-prompt { display: block; margin: .45rem 0 .65rem; padding: .5rem .65rem; background: white; border: 1px solid #c6dfd1; border-radius: 5px; font-size: .86rem; overflow-wrap: anywhere; }
+.review-list { display: grid; gap: .45rem; margin: .65rem 0; }
+.review-item { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .45rem .6rem; background: #f5f8f6; border-radius: 5px; font-size: .88rem; }
 @media (max-width: 860px) {
   .app { grid-template-columns: 130px minmax(0, 1fr); }
   .detail-grid { grid-template-columns: 1fr; }

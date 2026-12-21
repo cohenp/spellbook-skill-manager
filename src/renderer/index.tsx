@@ -2,23 +2,32 @@ import React, { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { globalScope, skillCategories } from "../shared/contracts.js";
-import type { BundledSkill, Deployment, InstalledPlugin, PluginBundle, PluginInventory, PluginTools, Review, Skill, SkillDocuments, SkillMetadata, SpellbookApi, View } from "../shared/contracts.js";
+import type {
+  BundledSkill, Deployment, InstalledPlugin, LoadoutReview, PluginBundle, PluginInventory,
+  PluginTools, Review, Skill, SkillDocuments, SkillMetadata, SpellbookApi, View,
+} from "../shared/contracts.js";
+import { CodexHandoffBar } from "./pages/CodexHandoffBar.js";
+import { DiscoverPage } from "./pages/DiscoverPage.js";
+import { McpPage } from "./pages/McpPage.js";
 import "./style.css";
 
 declare global { interface Window { spellbook: SpellbookApi } }
 const api = window.spellbook;
-const empty: View = { skills: [], projects: [], deployments: [], loadouts: [] };
+const empty: View = { skills: [], projects: [], deployments: [], loadouts: [], projectPlugins: [] };
 const explain = (value: unknown) => String(value instanceof Error ? value.message : value)
   .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/u, "");
 
-type Page = { type: "library" | "projects" | "plugins" | "loadouts" } | { type: "skill" | "project" | "plugin" | "loadout"; id: string };
+type Page =
+  | { type: "library" | "discover" | "projects" | "plugins" | "loadouts" | "mcp" }
+  | { type: "skill" | "project" | "plugin" | "loadout"; id: string };
 type LoadoutTarget = { type: "skill"; skill: Skill } | { type: "plugin"; plugin: InstalledPlugin };
 type Overlay =
   | { kind: "deploy"; review: Review }
+  | { kind: "deploy-loadout"; review: LoadoutReview; enablePlugins: boolean }
   | { kind: "remove"; deployment: Deployment }
   | { kind: "uninstall"; skill: Skill }
   | { kind: "edit"; skill: Skill; text: string }
-  | { kind: "bundled-skill"; name: string; text: string }
+  | { kind: "bundled-skill"; name: string; subtitle: string; text: string }
   | { kind: "loadout"; target: LoadoutTarget };
 
 function Badge({ deployment }: { deployment: Deployment }) {
@@ -138,10 +147,12 @@ function App() {
   const [projectChoice, setProjectChoice] = useState("");
   const [skillChoice, setSkillChoice] = useState("");
   const [loadoutChoice, setLoadoutChoice] = useState("");
+  const [projectLoadoutChoice, setProjectLoadoutChoice] = useState("");
   const [pluginChoice, setPluginChoice] = useState("");
   const [pluginInventory, setPluginInventory] = useState<PluginInventory | null>(null);
   const [pluginLoading, setPluginLoading] = useState(false);
   const [pluginError, setPluginError] = useState("");
+  const [togglingPlugin, setTogglingPlugin] = useState<string | null>(null);
   const [documents, setDocuments] = useState<{ id: string; data: SkillDocuments } | null>(null);
   const [inspected, setInspected] = useState<Record<string, Deployment>>({});
   const [overlay, setOverlay] = useState<Overlay | null>(null);
@@ -169,9 +180,12 @@ function App() {
     setProjectChoice("");
     setSkillChoice("");
     setPluginChoice("");
+    setProjectLoadoutChoice("");
     setError("");
     setMessage("");
-    if ((next.type === "plugins" || next.type === "plugin" || next.type === "loadout") && !plugins && !pluginLoading) void refreshPlugins();
+    if ((next.type === "plugins" || next.type === "plugin" || next.type === "loadout" || next.type === "project") && !plugins && !pluginLoading) {
+      void refreshPlugins();
+    }
   }
 
   async function refreshPlugins() {
@@ -201,6 +215,24 @@ function App() {
     }
   }
 
+  async function togglePlugin(plugin: InstalledPlugin) {
+    setTogglingPlugin(plugin.id);
+    setError("");
+    setMessage("");
+    try {
+      const result = await api.setPluginEnabled(plugin.id, !plugin.enabled);
+      setMessage(result.detail);
+      setPluginInventory(previous => previous
+        ? { ...previous, plugins: previous.plugins.map(item => item.id === plugin.id ? { ...item, enabled: result.enabled } : item) }
+        : previous);
+      void refreshPlugins();
+    } catch (value) {
+      setError(explain(value));
+    } finally {
+      setTogglingPlugin(null);
+    }
+  }
+
   const importSkill = () => void run(async () => {
     const imported = await api.importSkill();
     if (imported) navigate({ type: "skill", id: imported.id });
@@ -222,6 +254,21 @@ function App() {
     const deployed = await api.apply(review.token).finally(() => setOverlay(null));
     setMessage(deployed.observation.status === "verified" && !review.replaces.length
       ? `Deployed to ${review.projectName}.` : deployed.observation.detail);
+  });
+  const previewLoadout = (loadoutId: string, projectId: string) => void run(async () => {
+    const review = await api.previewLoadout(loadoutId, projectId);
+    setOverlay({ kind: "deploy-loadout", review, enablePlugins: true });
+  }, false);
+  const applyLoadout = (review: LoadoutReview, enablePlugins: boolean) => void run(async () => {
+    const result = await api.applyLoadout(review.token, enablePlugins).finally(() => setOverlay(null));
+    const parts: string[] = [];
+    if (result.deployed.length) parts.push(`Deployed ${result.deployed.length} ${result.deployed.length === 1 ? "skill" : "skills"}`);
+    if (result.pluginsAssigned.length) parts.push(`assigned ${result.pluginsAssigned.length} ${result.pluginsAssigned.length === 1 ? "plugin" : "plugins"}`);
+    if (result.pluginsEnabled.length) parts.push(`enabled ${result.pluginsEnabled.length} in Codex`);
+    if (result.skipped.length) parts.push(`${result.skipped.length} skipped`);
+    if (result.pluginsFailed.length) parts.push(`${result.pluginsFailed.length} plugin enable failed`);
+    setMessage(parts.length ? `${parts.join(", ")}.` : `Loadout "${review.loadoutName}" is already up to date on ${review.projectName}.`);
+    if (result.pluginsEnabled.length) void refreshPlugins();
   });
   const remove = (deployment: Deployment) => void run(async () => {
     try {
@@ -258,6 +305,16 @@ function App() {
     </button>;
   }
 
+  function pluginToggle(plugin: InstalledPlugin) {
+    const working = togglingPlugin === plugin.id;
+    return <button className="scope-toggle" type="button" role="switch" aria-checked={plugin.enabled}
+      aria-label={`Enable ${plugin.name} in Codex`} disabled={busy || working}
+      onClick={() => void togglePlugin(plugin)}>
+      <span className="switch-track" aria-hidden="true" />
+      {working ? "Updating…" : plugin.enabled ? "Enabled in Codex" : "Disabled in Codex"}
+    </button>;
+  }
+
   function deploymentRow(deployment: Deployment, label: string, link?: Page) {
     return <article className="deployment-row" key={deployment.id}>
       <div>
@@ -278,7 +335,11 @@ function App() {
   const skillDeployments = skill ? active.filter(item => item.skillId === skill.id) : [];
   const skillLoadouts = skill ? view.loadouts.filter(item => item.skillIds.includes(skill.id)) : [];
   const pluginLoadouts = selectedPlugin ? view.loadouts.filter(item => item.plugins.some(plugin => plugin.id === selectedPlugin.id)) : [];
+  const pluginProjects = selectedPlugin
+    ? view.projects.filter(item => view.projectPlugins.some(entry => entry.projectId === item.id && entry.pluginId === selectedPlugin.id))
+    : [];
   const projectDeployments = project ? active.filter(item => item.projectId === project.id || item.projectId === globalScope) : [];
+  const projectAssignedPlugins = project ? view.projectPlugins.filter(item => item.projectId === project.id) : [];
   const eligible = view.skills.filter(item => !projectDeployments.some(deployment => deployment.skillId === item.id));
   const displayError = !overlay && error;
   const close = () => { setOverlay(null); setError(""); };
@@ -292,18 +353,37 @@ function App() {
     setOverlay({ kind: "loadout", target });
   };
 
+  const projectHandoffPrompt = project ? (() => {
+    const skillNames = projectDeployments
+      .map(entry => view.skills.find(item => item.id === entry.skillId)?.name)
+      .filter((name): name is string => Boolean(name));
+    const pluginNames = projectAssignedPlugins.map(item => item.name);
+    const parts: string[] = [];
+    if (skillNames.length) parts.push("Use " + skillNames.map(name => "$" + name).join(", "));
+    if (pluginNames.length) parts.push("with plugins " + pluginNames.join(", "));
+    return parts.length ? parts.join(" ") + " to help with [describe your task]." : undefined;
+  })() : undefined;
+
+  const firstSkillProject = skill
+    ? view.projects.find(item => skillDeployments.some(dep => dep.projectId === item.id))
+    : undefined;
+
   return <div className="app">
     <aside className="rail" aria-label="Spellbook">
       <div className="brand"><span className="brand-mark" aria-hidden="true">S</span> Spellbook</div>
       <nav aria-label="Workspace">
         <button aria-current={page.type === "library" || page.type === "skill" ? "page" : undefined}
           onClick={() => navigate({ type: "library" })}>Skill library</button>
+        <button aria-current={page.type === "discover" ? "page" : undefined}
+          onClick={() => navigate({ type: "discover" })}>Discover</button>
         <button aria-current={page.type === "projects" || page.type === "project" ? "page" : undefined}
           onClick={() => navigate({ type: "projects" })}>Projects</button>
         <button aria-current={page.type === "plugins" || page.type === "plugin" ? "page" : undefined}
           onClick={() => navigate({ type: "plugins" })}>Plugins</button>
         <button aria-current={page.type === "loadouts" || page.type === "loadout" ? "page" : undefined}
           onClick={() => navigate({ type: "loadouts" })}>Loadouts</button>
+        <button aria-current={page.type === "mcp" ? "page" : undefined}
+          onClick={() => navigate({ type: "mcp" })}>MCP servers</button>
       </nav>
     </aside>
     <main>
@@ -315,6 +395,7 @@ function App() {
         <header><div><h1>Skill library</h1><p>{view.skills.length} {view.skills.length === 1 ? "skill" : "skills"}</p></div>
           <div className="row-actions">
             <button disabled={busy || loading} onClick={prepareDemo}>Set up demo</button>
+            <button disabled={busy || loading} onClick={() => navigate({ type: "discover" })}>Discover & bulk import</button>
             <button className="primary" disabled={busy || loading} onClick={importSkill}>Import skill folder</button>
           </div>
         </header>
@@ -342,6 +423,17 @@ function App() {
         </article>)}</div>
       </>}
 
+      {page.type === "discover" && <DiscoverPage
+        api={api}
+        existingSkillCount={view.skills.length}
+        onImported={async (importedCount, firstSkillId) => {
+          setView(await api.view());
+          if (firstSkillId && importedCount === 1) navigate({ type: "skill", id: firstSkillId });
+          setMessage(`Imported ${importedCount} ${importedCount === 1 ? "skill" : "skills"} to library.`);
+        }}
+        onOpenSkill={skillId => navigate({ type: "skill", id: skillId })}
+      />}
+
       {skill && <>
         <button className="text-button back" onClick={() => navigate({ type: "library" })}>← Skill library</button>
         <header><div><h1>{skill.name}</h1><p>{skill.description}</p></div>{globalToggle(skill)}</header>
@@ -354,7 +446,16 @@ function App() {
                 related ? { type: "project", id: related.id } : undefined);
             }) : <p className="quiet">Library only</p>}
             {skillDeployments.some(entry => entry.observation.status === "verified") &&
-              <div className="sample"><strong>Use in Codex</strong><p>Open a new chat in a project where the skill is deployed.</p><code>{"Use $" + skill.name + " to help with [describe your task]."}</code></div>}
+              <CodexHandoffBar
+                api={api}
+                title="Use in Codex"
+                projectRoot={firstSkillProject?.root}
+                projectName={firstSkillProject?.name}
+                prompt={"Use $" + skill.name + " to help with [describe your task]."}
+                disabled={busy}
+                onStatus={setMessage}
+                onError={setError}
+              />}
             {skillDeployments.some(entry => entry.projectId === globalScope)
               ? <p className="quiet">Global deployment applies to every project.</p>
               : <div className="row-actions lower">
@@ -410,7 +511,9 @@ function App() {
         <div className="card-grid">{view.projects.map(item => <article className="card" key={item.id}>
           <button className="card-open" onClick={() => navigate({ type: "project", id: item.id })}>
             <strong>{item.name}</strong><span className="quiet path">{item.root}</span>
-            <span className="quiet">{active.filter(entry => entry.projectId === item.id || entry.projectId === globalScope).length} deployments</span>
+            <span className="quiet">
+              {active.filter(entry => entry.projectId === item.id || entry.projectId === globalScope).length} skills · {view.projectPlugins.filter(entry => entry.projectId === item.id).length} plugins
+            </span>
           </button>
         </article>)}</div>
         {!view.projects.length && <p className="card panel quiet">Add a project folder to manage its skill deployments.</p>}
@@ -418,25 +521,78 @@ function App() {
 
       {project && <>
         <button className="text-button back" onClick={() => navigate({ type: "projects" })}>← Projects</button>
-        <header><div><h1>{project.name}</h1><p className="path">{project.root}</p></div></header>
-        <section className="card panel">
-          <h2>Deployed skills</h2>
-          {projectDeployments.length ? projectDeployments.map(entry => {
-            const related = view.skills.find(item => item.id === entry.skillId);
-            if (!related) return null;
-            if (entry.projectId === globalScope) return <div className="deployment-row" key={entry.id}>
-              <button className="text-button" onClick={() => navigate({ type: "skill", id: related.id })}>{related.name}</button>
-              <span className="badge">Inherited globally</span>
-            </div>;
-            return deploymentRow(entry, related.name, { type: "skill", id: related.id });
-          }) : <p className="quiet">No skills deployed through Spellbook.</p>}
-          <div className="row-actions lower">
-            <select aria-label="Skill to deploy" value={skillChoice} onChange={event => setSkillChoice(event.target.value)} disabled={busy}>
-              <option value="">Choose a skill</option>{eligible.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-            <button className="primary" disabled={busy || !eligible.some(item => item.id === skillChoice)} onClick={() => preview(skillChoice, project.id)}>Deploy skill</button>
-          </div>
-        </section>
+        <header>
+          <div><h1>{project.name}</h1><p className="path">{project.root}</p></div>
+        </header>
+        <CodexHandoffBar
+          api={api}
+          title="Use in Codex"
+          projectRoot={project.root}
+          projectName={project.name}
+          prompt={projectHandoffPrompt}
+          disabled={busy}
+          onStatus={setMessage}
+          onError={setError}
+        />
+        <div className="detail-grid lower">
+          <section className="card panel">
+            <h2>Deployed skills</h2>
+            {projectDeployments.length ? projectDeployments.map(entry => {
+              const related = view.skills.find(item => item.id === entry.skillId);
+              if (!related) return null;
+              if (entry.projectId === globalScope) return <div className="deployment-row" key={entry.id}>
+                <button className="text-button" onClick={() => navigate({ type: "skill", id: related.id })}>{related.name}</button>
+                <span className="badge">Inherited globally</span>
+              </div>;
+              return deploymentRow(entry, related.name, { type: "skill", id: related.id });
+            }) : <p className="quiet">No skills deployed through Spellbook.</p>}
+            <div className="row-actions lower">
+              <select aria-label="Skill to deploy" value={skillChoice} onChange={event => setSkillChoice(event.target.value)} disabled={busy}>
+                <option value="">Choose a skill</option>{eligible.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+              <button className="primary" disabled={busy || !eligible.some(item => item.id === skillChoice)} onClick={() => preview(skillChoice, project.id)}>Deploy skill</button>
+            </div>
+            {!!view.loadouts.length && <div className="row-actions lower">
+              <select aria-label="Loadout to apply" value={projectLoadoutChoice} onChange={event => setProjectLoadoutChoice(event.target.value)} disabled={busy}>
+                <option value="">Apply a loadout…</option>
+                {view.loadouts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+              <button disabled={busy || !projectLoadoutChoice} onClick={() => previewLoadout(projectLoadoutChoice, project.id)}>Deploy loadout</button>
+            </div>}
+          </section>
+          <section className="card panel">
+            <h2>Project plugins</h2>
+            {!projectAssignedPlugins.length && <p className="quiet">No plugins assigned to this project yet.</p>}
+            {projectAssignedPlugins.map(item => {
+              const installed = plugins?.find(plugin => plugin.id === item.pluginId);
+              return <div className="loadout-row" key={item.pluginId}>
+                <div>
+                  {installed
+                    ? <button className="text-button" onClick={() => navigate({ type: "plugin", id: item.pluginId })}>{installed.name}</button>
+                    : <strong>{item.name}</strong>}
+                  <p className="quiet">{installed ? (installed.enabled ? "Enabled in Codex" : "Disabled in Codex") : "Status unavailable"}</p>
+                </div>
+                <div className="row-actions">
+                  {installed && pluginToggle(installed)}
+                  <button disabled={busy} onClick={() => void run(() => api.removePluginFromProject(project.id, item.pluginId))}>Remove</button>
+                </div>
+              </div>;
+            })}
+            <div className="row-actions lower">
+              <select aria-label="Project plugin" value={pluginChoice} disabled={!plugins || pluginLoading} onChange={event => setPluginChoice(event.target.value)}>
+                <option value="">Choose a plugin</option>
+                {plugins?.filter(item => !projectAssignedPlugins.some(member => member.pluginId === item.id))
+                  .map(item => <option key={item.id} value={item.id}>{item.name} · {item.marketplace}</option>)}
+              </select>
+              <button disabled={busy || !pluginChoice || !plugins} onClick={() => void run(async () => {
+                const selected = plugins?.find(item => item.id === pluginChoice);
+                if (selected) await api.assignPluginToProject(project.id, { id: selected.id, name: selected.name });
+                setPluginChoice("");
+              })}>Assign plugin</button>
+              <button disabled={pluginLoading} onClick={() => void refreshPlugins()}>Refresh</button>
+            </div>
+          </section>
+        </div>
       </>}
 
       {page.type === "plugins" && <>
@@ -447,12 +603,15 @@ function App() {
         {pluginError && <p className="notice error" role="alert">{pluginError}</p>}
         {pluginCoverageNote && <p className="notice" role="status">{pluginCoverageNote}</p>}
         {plugins?.length === 0 && pluginInventory?.coverage === "installed" && <p className="card panel quiet">Codex reported no installed plugins.</p>}
-        <div className="card-grid">{plugins?.map(plugin => <article className="card" key={plugin.id}>
+        <div className="card-grid">{plugins?.map(plugin => <article className="card skill-card" key={plugin.id}>
           <button className="card-open" onClick={() => navigate({ type: "plugin", id: plugin.id })}>
             <strong>{plugin.name}</strong>
             <span className="quiet">{plugin.marketplace}{plugin.version && " · " + plugin.version}</span>
-            <span><span className={plugin.enabled ? "badge good" : "badge"}>{plugin.enabled ? "Enabled in Codex" : "Disabled in Codex"}</span></span>
+            {plugin.description && <span className="card-description">{plugin.description}</span>}
           </button>
+          <div className="card-footer">
+            {pluginToggle(plugin)}
+          </div>
         </article>)}</div>
       </>}
 
@@ -461,26 +620,49 @@ function App() {
         {!selectedPlugin ? <p className="card panel quiet">{pluginLoading ? "Reading installed plugins…" : "This plugin is unavailable in the current inventory."}</p> : <>
           <header><div><h1>{selectedPlugin.name}</h1>
             <p>{selectedPlugin.marketplace}{selectedPlugin.version && " · " + selectedPlugin.version}</p></div>
-            <span className={selectedPlugin.enabled ? "badge good" : "badge"}>{selectedPlugin.enabled ? "Enabled in Codex" : "Disabled in Codex"}</span>
+            {pluginToggle(selectedPlugin)}
           </header>
           <div className="detail-grid">
             <section className="card panel">
               <h2>Plugin details</h2>
               {selectedPlugin.description && <p className="plugin-description">{selectedPlugin.description}</p>}
               <code className="path quiet">{selectedPlugin.id}</code>
-              <p className="quiet">Manage installation and enablement in Codex.</p>
+              <CodexHandoffBar
+                api={api}
+                title=""
+                pluginId={selectedPlugin.id}
+                disabled={busy}
+                onStatus={setMessage}
+                onError={setError}
+              />
             </section>
             <section className="card panel">
-              <h2>Loadouts</h2>
-              {pluginLoadouts.length ? <ul className="files">{pluginLoadouts.map(item => <li className="loadout-row" key={item.id}>
+              <h2>Projects & loadouts</h2>
+              {pluginProjects.length ? <ul className="files">{pluginProjects.map(item => <li className="loadout-row" key={item.id}>
+                <button className="text-button" onClick={() => navigate({ type: "project", id: item.id })}>{item.name}</button>
+                <button disabled={busy} onClick={() => void run(() => api.removePluginFromProject(item.id, selectedPlugin.id))}>Remove</button>
+              </li>)}</ul> : <p className="quiet">Not assigned to any project yet.</p>}
+              <div className="row-actions lower">
+                <select aria-label="Assign plugin to project" value={projectChoice} onChange={event => setProjectChoice(event.target.value)} disabled={busy}>
+                  <option value="">Choose a project</option>
+                  {view.projects.filter(item => !pluginProjects.some(assigned => assigned.id === item.id))
+                    .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+                <button className="primary" disabled={busy || !projectChoice} onClick={() => void run(async () => {
+                  await api.assignPluginToProject(projectChoice, { id: selectedPlugin.id, name: selectedPlugin.name });
+                  setProjectChoice("");
+                  setMessage("Plugin assigned to project.");
+                })}>Assign to project</button>
+              </div>
+              {pluginLoadouts.length ? <ul className="files lower">{pluginLoadouts.map(item => <li className="loadout-row" key={item.id}>
                 <button className="text-button" onClick={() => navigate({ type: "loadout", id: item.id })}>{item.name}</button>
-              </li>)}</ul> : <p className="quiet">This plugin is in no loadouts yet.</p>}
+              </li>)}</ul> : <p className="quiet lower">This plugin is in no loadouts yet.</p>}
               <div className="actions"><button disabled={busy} onClick={() => openLoadout({ type: "plugin", plugin: selectedPlugin })}>Add to loadout</button></div>
             </section>
             <PluginContents key={selectedPlugin.id + ":" + selectedPlugin.version} plugin={selectedPlugin} busy={busy} openSkill={skill =>
               void run(async () => {
                 const text = await api.readPluginSkill(selectedPlugin.id, selectedPlugin.version, skill.path);
-                setOverlay({ kind: "bundled-skill", name: skill.name, text });
+                setOverlay({ kind: "bundled-skill", name: skill.name, subtitle: "Bundled SKILL.md", text });
               }, false)} />
           </div>
         </>}
@@ -506,7 +688,15 @@ function App() {
 
       {loadout && <>
         <button className="text-button back" onClick={() => navigate({ type: "loadouts" })}>← Loadouts</button>
-        <header><div><h1>{loadout.name}</h1><p>Changes here save what belongs in this loadout.</p></div></header>
+        <header><div><h1>{loadout.name}</h1><p>Save skills and plugins together, then deploy to a project.</p></div>
+          <div className="row-actions">
+            <select aria-label="Target project for loadout" value={projectChoice} onChange={event => setProjectChoice(event.target.value)} disabled={busy}>
+              <option value="">Choose a project</option>
+              {view.projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            <button className="primary" disabled={busy || !projectChoice} onClick={() => previewLoadout(loadout.id, projectChoice)}>Deploy to project</button>
+          </div>
+        </header>
         <div className="detail-grid">
           <section className="card panel">
             <h2>Skills</h2>
@@ -536,7 +726,10 @@ function App() {
                   ? <button className="text-button" onClick={() => navigate({ type: "plugin", id: item.id })}>{installed.name}</button>
                   : <strong>{item.name}</strong>}
                   <p className="quiet">{installed ? installed.enabled ? "Enabled in Codex" : "Disabled in Codex" : pluginInventory?.coverage === "installed" ? "Missing in Codex" : "Status unavailable"}</p></div>
-                <button disabled={busy} aria-label={`Remove plugin ${item.name}`} onClick={() => void run(() => api.removePluginFromLoadout(loadout.id, item.id))}>Remove</button>
+                <div className="row-actions">
+                  {installed && pluginToggle(installed)}
+                  <button disabled={busy} aria-label={`Remove plugin ${item.name}`} onClick={() => void run(() => api.removePluginFromLoadout(loadout.id, item.id))}>Remove</button>
+                </div>
               </div>;
             })}
             {pluginLoading && <p className="quiet" role="status">Reading installed plugins…</p>}
@@ -558,7 +751,10 @@ function App() {
           </section>
         </div>
       </>}
+
+      {page.type === "mcp" && <McpPage api={api} onOpenPlugin={pluginId => navigate({ type: "plugin", id: pluginId })} />}
     </main>
+
     {overlay?.kind === "deploy" && <Modal title="Confirm deployment" busy={busy} error={error} close={close}>
       <p>Deploy <strong>{overlay.review.skillName}</strong> to <strong>{overlay.review.projectName}</strong>.</p>
       <code className="path">{overlay.review.destination}</code>
@@ -569,11 +765,41 @@ function App() {
       <div className="actions"><button className="primary" disabled={busy} onClick={() => apply(overlay.review)}>Deploy</button>
         <button disabled={busy} onClick={close}>Cancel</button></div>
     </Modal>}
+
+    {overlay?.kind === "deploy-loadout" && <Modal title={`Deploy ${overlay.review.loadoutName}`} busy={busy} error={error} close={close}>
+      <p>Apply loadout <strong>{overlay.review.loadoutName}</strong> to <strong>{overlay.review.projectName}</strong>.</p>
+      {!!overlay.review.skills.length && <>
+        <h3 style={{ margin: "0.75rem 0 0.25rem", fontSize: "0.95rem" }}>Skills</h3>
+        <ul className="files">{overlay.review.skills.map(item => <li className="loadout-row" key={item.skillId}>
+          <div><strong>{item.skillName}</strong><p className="quiet">{item.detail}</p></div>
+          <span className={item.status === "ready" ? "badge good" : item.status === "conflict" ? "badge warning" : "badge"}>{item.status}</span>
+        </li>)}</ul>
+      </>}
+      {!!overlay.review.plugins.length && <>
+        <h3 style={{ margin: "0.75rem 0 0.25rem", fontSize: "0.95rem" }}>Plugins</h3>
+        <ul className="files">{overlay.review.plugins.map(item => <li className="loadout-row" key={item.pluginId}>
+          <div><strong>{item.name}</strong><p className="quiet">{item.assignedToProject ? "Already assigned to project" : "Will assign to project"}</p></div>
+          <span className={item.status === "enabled" ? "badge good" : item.status === "disabled" || item.status === "missing" ? "badge warning" : "badge"}>{item.status}</span>
+        </li>)}</ul>
+        {overlay.review.plugins.some(item => item.status === "disabled") && <label className="row-actions lower" style={{ fontWeight: 400 }}>
+          <input type="checkbox" checked={overlay.enablePlugins}
+            onChange={event => setOverlay({ ...overlay, enablePlugins: event.target.checked })}
+            style={{ width: "1rem", height: "1rem", minHeight: "auto", padding: 0 }} />
+          Enable disabled plugins in Codex
+        </label>}
+      </>}
+      <div className="actions">
+        <button className="primary" disabled={busy} onClick={() => applyLoadout(overlay.review, overlay.enablePlugins)}>Apply loadout</button>
+        <button disabled={busy} onClick={close}>Cancel</button>
+      </div>
+    </Modal>}
+
     {overlay?.kind === "remove" && <Modal title="Remove global deployment" busy={busy} error={error} close={close}>
       <p>Remove this skill from global discovery in every project. Its library copy will stay in Spellbook.</p>
       <div className="actions"><button className="danger" disabled={busy} onClick={() => remove(overlay.deployment)}>Remove globally</button>
         <button disabled={busy} onClick={close}>Cancel</button></div>
     </Modal>}
+
     {overlay?.kind === "uninstall" && <Modal title="Uninstall skill" busy={busy} error={error} close={close}>
       {active.some(entry => entry.skillId === overlay.skill.id)
         ? <p>Remove its deployments first. Then you can uninstall the library copy.</p>
@@ -586,6 +812,7 @@ function App() {
           setMessage("Skill uninstalled.");
         })}>Uninstall</button><button disabled={busy} onClick={close}>Cancel</button></div>
     </Modal>}
+
     {overlay?.kind === "edit" && <Modal title="Edit SKILL.md" busy={busy} error={error} close={close}>
       <p className="quiet">This edits the library copy. Existing deployments keep their current files.</p>
       <textarea aria-label="SKILL.md" className="editor" value={overlay.text} maxLength={1024 * 1024} disabled={busy}
@@ -597,11 +824,13 @@ function App() {
         setMessage("Library copy saved.");
       })}>Save skill</button><button disabled={busy} onClick={close}>Cancel</button></div>
     </Modal>}
+
     {overlay?.kind === "bundled-skill" && <Modal title={overlay.name} busy={false} error="" close={close}>
-      <p className="quiet">Bundled SKILL.md</p>
+      <p className="quiet path">{overlay.subtitle}</p>
       <pre>{overlay.text}</pre>
       <div className="actions"><button onClick={close}>Close</button></div>
     </Modal>}
+
     {overlay?.kind === "loadout" && <Modal title="Add to loadout" busy={busy} error={error} close={close}>
       <form onSubmit={event => {
         event.preventDefault();

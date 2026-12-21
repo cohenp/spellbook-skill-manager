@@ -91,9 +91,33 @@ test(`${browserPath ? "Browser renderer and real deployment service" : "Windows 
           listPlugins: () => listInstalledPlugins(),
           inspectPlugin: (...args) => inspectPluginBundle(...args),
           readPluginSkill: (...args) => readBundledSkill(...args),
+          setPluginEnabled: async (pluginId, enabled) => ({
+            pluginId, enabled, verified: false, detail: "Browser test stub.",
+          }),
+          previewLoadout: async (loadoutId, projectId) => {
+            const installed = await listInstalledPlugins().then(inv => inv.plugins).catch(() => undefined);
+            return service.previewLoadout(loadoutId, projectId, installed);
+          },
+          applyLoadout: (token, enablePlugins) => service.applyLoadout(token, enablePlugins),
+          openInCodex: async request => ({
+            launched: false, method: "clipboard", promptCopied: Boolean(request?.prompt), detail: "Browser test stub.",
+          }),
+          scanKnownSkills: async () => ({ roots: [], skills: [] }),
+          scanFolderForSkills: async () => null,
+          previewDiscoveredSkill: async () => "",
+          bulkImportSkills: folders => service.bulkImportSkills(folders),
+          searchMarketplace: async () => [],
+          previewMarketplaceSkill: async () => { throw new Error("Marketplace preview is unavailable in this test."); },
+          installMarketplaceSkill: async () => { throw new Error("Marketplace install is unavailable in this test."); },
+          listMcpServers: async () => ({ servers: [], source: "config-fallback" }),
+          inspectMcpTools: async () => ({ tools: [], detail: "Browser test stub." }),
+          setMcpServerEnabled: async (name, enabled) => ({ name, enabled, detail: "Browser test stub." }),
+          addMcpServer: async () => { throw new Error("MCP add is unavailable in this test."); },
+          removeMcpServer: async name => ({ name, detail: "Browser test stub." }),
         };
         for (const key of ["documents", "saveMetadata", "saveSkill", "uninstall", "addToLoadout",
-          "removeFromLoadout", "createLoadout", "addPluginToLoadout", "removePluginFromLoadout", "preview", "apply", "remove", "inspect"]) {
+          "removeFromLoadout", "createLoadout", "addPluginToLoadout", "removePluginFromLoadout",
+          "assignPluginToProject", "removePluginFromProject", "preview", "apply", "remove", "inspect"]) {
           actions[key] = service[key].bind(service);
         }
         page = await browser.newPage();

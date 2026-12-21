@@ -35,7 +35,11 @@ To try it from Windows File Explorer, double-click `release/Open Spellbook.cmd`.
 
 The Windows package is unsigned. The latest build passed the packaged acceptance test on the test machine. If Windows blocks the package, you can test the built UI separately with a disposable Codex home. Set `SPELLBOOK_TEST_CHROME` to the local Chrome executable and run `npm run test:packaged` after building.
 
-**Plugins** lists installed Codex plugins. Open a card to see its description, version, enabled state, bundled skills, and loadouts. Open a bundled skill to read its `SKILL.md`, or request the connector tool catalogue when available. Spellbook lists declared MCP servers without starting them. **Loadouts** can save standalone skills and plugin references together. A saved plugin stays in its loadout if it is later removed from Codex. Applying a loadout to a project, plugin controls, marketplace imports, and opt-in usage remain separate V1 work.
+**Discover** scans known Codex and agent skill folders, or any folder you choose, so you can preview `SKILL.md` and bulk-import library copies. The marketplace tab searches skills.sh or a GitHub `owner/repo` and imports into the library only.
+
+**Plugins** lists installed Codex plugins and can enable or disable them through Codex, then reads the inventory back. Open a card to see its description, version, bundled skills, and loadouts. Open a bundled skill to read its `SKILL.md`, or request the connector tool catalogue when available. **MCP servers** lists Codex config servers and plugin-declared servers, shows env key names only, and can add, enable, disable, remove, or inspect tools for config servers.
+
+**Loadouts** can save standalone skills and plugin references together. A saved plugin stays in its loadout if it is later removed from Codex. **Deploy loadout** reviews the project, copies ready skills, assigns plugins, and can enable disabled plugins. **Use in Codex** opens the project in Codex Desktop when available and copies the handoff prompt. Opt-in usage tracking remains separate V1 work.
 
 ## Project docs
 
